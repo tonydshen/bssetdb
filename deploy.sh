@@ -11,13 +11,13 @@ set -e
 echo "--- Starting Deployment ---"
 
 # 1. Fetch the latest metadata
-git fetch origin bssetdb
+git fetch origin main
 
 # 2. Hard Reset: This is the 'Secret Sauce'
 # It forces the server to match GitHub exactly, throwing away
 # any accidental local edits or merge conflicts.
 echo "Syncing code with GitHub (Force Reset)..."
-git reset --hard origin/bssetdb
+git reset --hard origin/main
 
 # 3. Backend: create venv if needed, install dependencies
 echo "Updating Python dependencies..."

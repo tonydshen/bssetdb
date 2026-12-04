@@ -6,8 +6,8 @@ set -e  # Exit on any error
 
 # 1. Ensure we are on the master branch
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
-if [ "$BRANCH" != "bssetdb" ]; then
-    echo "❌ Error: You are on branch '$BRANCH'. Please switch to bssetdb."
+if [ "$BRANCH" != "main" ]; then
+    echo "❌ Error: You are on branch '$BRANCH'. Please switch to main."
     exit 1
 fi
 
@@ -30,7 +30,7 @@ else
 fi
 
 # 4. Push to GitHub
-echo "Pushing to origin bssetdb ..."
-git push origin bssetdb
+echo "Pushing to origin main ..."
+git push origin main
 
 echo "✅ Update complete for $(hostname) at $DATE"
