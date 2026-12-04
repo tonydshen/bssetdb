@@ -15,10 +15,11 @@ Usage:
   venv/bin/python3 sync.py --dry-run    # count tickers, no DB writes
 """
 
+import json
 import sys
 import time
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 # Ensure imports resolve from this directory
@@ -42,9 +43,47 @@ RETRY_PAUSE  = 60           # seconds before each retry pass
 BENCHMARKS   = ['^DJI', '^IXIC', '^GSPC']
 APP_URL      = 'http://127.0.0.1:5002/api/admin/reload-cache'
 
+# Dead-ticker tracking: a ticker with no data for DEAD_AFTER consecutive syncs
+# is skipped, then rechecked every RECHECK_DAYS in case it comes back.
+DEAD_FILE    = Path(__file__).parent / 'dead_tickers.json'
+DEAD_AFTER   = 3
+RECHECK_DAYS = 7
+
 
 def log(msg: str) -> None:
     print(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}', flush=True)
+
+
+def load_dead() -> dict:
+    """{ticker: {'fails': n, 'last': 'YYYY-MM-DD'}} — empty if absent/corrupt."""
+    try:
+        return json.loads(DEAD_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_dead(dead: dict) -> None:
+    DEAD_FILE.write_text(json.dumps(dead, indent=0, sort_keys=True))
+
+
+def skipped_tickers(dead: dict) -> set:
+    """Tickers confirmed dead and not yet due for a recheck."""
+    cutoff = (date.today() - timedelta(days=RECHECK_DAYS)).isoformat()
+    return {t for t, v in dead.items()
+            if v.get('fails', 0) >= DEAD_AFTER and v.get('last', '') > cutoff}
+
+
+def update_dead(dead: dict, attempted: list, loaded: set) -> dict:
+    """Bump failure counts for attempted tickers with no data; clear recoveries."""
+    today = date.today().isoformat()
+    for t in attempted:
+        if t in loaded:
+            dead.pop(t, None)
+        else:
+            v = dead.setdefault(t, {'fails': 0, 'last': today})
+            v['fails'] += 1
+            v['last'] = today
+    return dead
 
 
 def fetch_batch(tickers: list) -> pd.DataFrame:
@@ -90,6 +129,12 @@ def main(dry_run: bool = False) -> None:
             for co in ind['companies']
         })
         tickers += BENCHMARKS
+        dead     = load_dead()
+        skipped  = skipped_tickers(dead) - set(BENCHMARKS)
+        if skipped:
+            tickers = [x for x in tickers if x not in skipped]
+            log(f'  skipping {len(skipped):,} tickers with no data for '
+                f'{DEAD_AFTER}+ syncs (rechecked every {RECHECK_DAYS} days).')
         log(f'  {len(tickers):,} tickers to fetch.')
 
         if dry_run:
@@ -153,6 +198,8 @@ def main(dry_run: bool = False) -> None:
                         log(f'  retry upsert error (batch skipped): {e}')
                 time.sleep(BATCH_PAUSE)
             missing = [x for x in missing if x not in loaded]
+        if not dry_run:
+            save_dead(update_dead(dead, tickers, loaded))
         if missing:
             log(f'  {len(missing)} tickers never loaded (delisted or still limited); '
                 f'their stored prices are stale: {", ".join(missing[:30])}'

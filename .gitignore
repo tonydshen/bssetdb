@@ -66,3 +66,6 @@ sec_cache.json
 data_cache.json
 charts/
 
+
+# sync state (server-local)
+dead_tickers.json
