@@ -145,6 +145,49 @@ def prices_upsert(df: pd.DataFrame) -> None:
     finally:
         cn.close()
 
+def prices_replace(df: pd.DataFrame) -> None:
+    """Replace each ticker's stored history from df's first date onward.
+
+    Unlike prices_upsert this also removes rows Yahoo no longer returns, so a
+    ticker never keeps stale (e.g. pre-split, unadjusted) rows next to
+    freshly adjusted ones. Delete + insert run in one transaction.
+    """
+    if df.empty:
+        return
+    rows = []
+    for dt, row in df.iterrows():
+        d = dt.date() if hasattr(dt, 'date') else dt
+        for ticker, price in row.items():
+            try:
+                p = float(price)
+            except (TypeError, ValueError):
+                continue
+            p_rounded = round(p, 4)
+            if math.isfinite(p) and p_rounded > 0:
+                rows.append((str(ticker), d, p_rounded))
+    if not rows:
+        return
+    tickers = sorted({r[0] for r in rows})
+    first   = min(r[1] for r in rows)
+    ph      = ','.join(['%s'] * len(tickers))
+    cn = _conn()
+    try:
+        cur = cn.cursor()
+        cur.execute(f"DELETE FROM price_history "
+                    f"WHERE ticker IN ({ph}) AND price_date >= %s",
+                    tickers + [first])
+        cur.executemany("""
+            INSERT INTO price_history (ticker, price_date, close_price)
+            VALUES (%s, %s, %s)
+            ON DUPLICATE KEY UPDATE close_price = VALUES(close_price)
+        """, rows)
+        cn.commit()
+    except Exception:
+        cn.rollback()
+        raise
+    finally:
+        cn.close()
+
 # ── Market caps ───────────────────────────────────────────────────────────────
 
 def caps_get(tickers: list) -> dict:

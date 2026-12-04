@@ -36,6 +36,9 @@ SYNC_PERIOD  = '2y'         # covers all query periods: 1mo 3mo 6mo 1y ytd
 BATCH_PAUSE  = 5.0          # seconds between batches (polite to yfinance)
 RATE_RETRIES = 3            # retries on rate-limit errors
 RATE_WAIT    = 120          # seconds to wait per retry attempt
+RETRY_ROUNDS = 3            # extra passes over tickers that returned no data
+RETRY_BATCH  = 25           # smaller batches for retry passes (gentler on limits)
+RETRY_PAUSE  = 60           # seconds before each retry pass
 BENCHMARKS   = ['^DJI', '^IXIC', '^GSPC']
 APP_URL      = 'http://127.0.0.1:5002/api/admin/reload-cache'
 
@@ -102,6 +105,7 @@ def main(dry_run: bool = False) -> None:
                           for i in range(0, len(tickers), BATCH_SIZE)]
         total_tickers  = 0
         total_rows     = 0
+        loaded: set    = set()
 
         log(f'Fetching {len(batches)} batches × {BATCH_SIZE} tickers '
             f'({SYNC_PERIOD} history each)...')
@@ -113,7 +117,8 @@ def main(dry_run: bool = False) -> None:
 
             if not closes.empty:
                 try:
-                    db.prices_upsert(closes)
+                    db.prices_replace(closes)
+                    loaded.update(closes.columns)
                     total_tickers += closes.shape[1]
                     total_rows    += closes.shape[0] * closes.shape[1]
                     log(f'  [{i:>3}/{len(batches)}] '
@@ -125,6 +130,33 @@ def main(dry_run: bool = False) -> None:
                 log(f'  [{i:>3}/{len(batches)}] no data returned')
 
             time.sleep(BATCH_PAUSE)
+
+        # 3b. Retry tickers that returned nothing (mostly rate limits). Any ticker
+        #     we fail to refresh keeps stale rows, which may predate a split.
+        missing = [x for x in tickers if x not in loaded]
+        for rnd in range(1, RETRY_ROUNDS + 1):
+            if not missing:
+                break
+            log(f'Retry round {rnd}/{RETRY_ROUNDS}: {len(missing)} tickers had no data; '
+                f'waiting {RETRY_PAUSE}s...')
+            time.sleep(RETRY_PAUSE)
+            for j in range(0, len(missing), RETRY_BATCH):
+                sub    = missing[j:j+RETRY_BATCH]
+                closes = fetch_batch(sub)
+                if not closes.empty:
+                    try:
+                        db.prices_replace(closes)
+                        loaded.update(closes.columns)
+                        total_tickers += closes.shape[1]
+                        total_rows    += closes.shape[0] * closes.shape[1]
+                    except Exception as e:
+                        log(f'  retry upsert error (batch skipped): {e}')
+                time.sleep(BATCH_PAUSE)
+            missing = [x for x in missing if x not in loaded]
+        if missing:
+            log(f'  {len(missing)} tickers never loaded (delisted or still limited); '
+                f'their stored prices are stale: {", ".join(missing[:30])}'
+                f'{" ..." if len(missing) > 30 else ""}')
 
         log(f'Load complete: {total_tickers:,} tickers, '
             f'~{total_rows:,} price rows inserted.')
