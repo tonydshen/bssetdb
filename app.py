@@ -134,7 +134,31 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
     return df.div(df.bfill().iloc[0]).mul(100.0)
 
 
+# Outlier guards ---------------------------------------------------------------
+# 1) Bad-data filter: auto_adjust already removes genuine splits, so a one-day
+#    move beyond these ratios is a bad quote (e.g. CYTOF 0.071 -> 200.0).
+JUMP_UP, JUMP_DOWN = 20.0, 1 / 20.0
+# 2) Winsorize group averages so one extreme (but plausible) stock can't dominate.
+WINSOR_MIN_N = 30                 # only for groups with at least this many tickers
+WINSOR_Q     = (0.01, 0.99)
+
+
+def _drop_bad_tickers(closes: pd.DataFrame) -> pd.DataFrame:
+    if closes.shape[0] < 2:
+        return closes
+    ratio = closes.ffill().pct_change(fill_method=None) + 1.0
+    bad = ratio.columns[((ratio > JUMP_UP) | (ratio < JUMP_DOWN)).any()].tolist()
+    if bad:
+        print(f'  excluded {len(bad)} ticker(s) with impossible price jumps: '
+              f'{", ".join(bad[:20])}')
+    return closes.drop(columns=bad)
+
+
 def _group_avg(normed: pd.DataFrame) -> pd.Series:
+    if normed.shape[1] >= WINSOR_MIN_N:
+        lo = normed.quantile(WINSOR_Q[0], axis=1)
+        hi = normed.quantile(WINSOR_Q[1], axis=1)
+        normed = normed.clip(lower=lo, upper=hi, axis=0)
     return normed.mean(axis=1)
 
 # ── Market cap ─────────────────────────────────────────────────────────────────
@@ -189,7 +213,7 @@ def get_division(code: str, period: str) -> dict:
     if closes_raw.empty:
         return {}
 
-    closes = closes_raw.ffill().dropna(how='all')
+    closes = _drop_bad_tickers(closes_raw.ffill().dropna(how='all'))
     if closes.empty:
         return {}
 
