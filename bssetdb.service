@@ -1,0 +1,15 @@
+[Unit]
+Description=BSSETDB Flask app (MySQL)
+After=network.target mysql.service
+Wants=mysql.service
+
+[Service]
+Type=simple
+User=tshen
+WorkingDirectory=/home/tshen/agents/bssetdb
+ExecStart=/home/tshen/agents/bssetdb/venv/bin/python -u app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
